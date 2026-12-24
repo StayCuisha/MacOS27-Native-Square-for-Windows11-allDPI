@@ -1,0 +1,68 @@
+name: build-arrow
+
+# 临时工作流（只在 fork 的 build-arrow 分支上，不进 PR）：
+# 用仓库里已有的 256px 箭头母版（out_native/.../cur/Arrow.cur）按修改后的 build_native
+# 重新生成 Arrow / NWPen / UpArrow 三支 1.25x 光标，校验通过后提交回 PR 分支
+# fix/arrow-macos-proportion。
+
+on:
+  push:
+    branches: [build-arrow]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/arrow-macos-proportion
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pillow
+
+      - name: Rebuild Arrow / NWPen / UpArrow with 1.25x zoom
+        shell: python
+        run: |
+          import pathlib, sys
+          sys.path.insert(0, "source")
+          from PIL import Image
+          import build_native as B
+
+          root = pathlib.Path("out_native/MacOS27-Native-Square")
+          pages = B.decode_pages((root / "cur" / "Arrow.cur").read_bytes())
+          master = next(p[4] for p in pages if p[0] == 256)
+          box = master.crop((38, 0, 38 + 179, 256))
+          art2 = box.resize((56, 80), Image.LANCZOS)
+          art1 = box.resize((28, 40), Image.LANCZOS)
+          out = B.ladder((28, 40, 5, 4, art1), (56, 80, 9, 8, art2), B.ZOOM["Arrow.cur"])
+          tmp = pathlib.Path("Arrow.rebuilt.cur")
+          B.pack_cur(out, str(tmp))
+          data = tmp.read_bytes()
+          tmp.unlink()
+          for name in ("Arrow.cur", "NWPen.cur", "UpArrow.cur"):
+              (root / "cur" / name).write_bytes(data)
+              (root / name).write_bytes(data)
+              print("rebuilt", name, len(data))
+
+      - name: Verify rebuilt package (no Apple dump)
+        run: python source/verify_native.py
+
+      - name: Commit rebuilt cursors to PR branch
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          $changes = git status --porcelain -- out_native
+          if (-not $changes) { Write-Host "nothing to commit"; exit 0 }
+          git add out_native
+          git commit -m "构建产物：按 1.25× 重建 Arrow / NWPen / UpArrow"
+          git push origin HEAD:fix/arrow-macos-proportion
