@@ -1,0 +1,3 @@
+line1 "quoted" \ backslash
+line2 \r\n literal
+中文 ok
