@@ -1,8 +1,9 @@
-name: restore-root-cursors
+name: fix-diag-cursors
 
 # 临时工作流（只在 fork 的 build-arrow 分支上，不进 PR）：
-# 把 cur/ 与 ani/ 里的 17 个光标平铺复制回 out_native/MacOS27-Native-Square/ 根目录，
-# 即与 install.inf 同级，右键 install.inf 安装需要这些文件，然后提交回 PR 分支。
+# macOS 原图里 SizeNWSE.cur 是 "/" 方向、SizeNESW.cur 是 "\" 方向，与 Windows
+# 角色含义正好相反。这里修正 build_native.py 的 SLOTS 交叉映射，并把 out_native 里
+# cur/ 与根目录平铺的 SizeNWSE.cur / SizeNESW.cur 互换，然后提交回 PR 分支。
 
 on:
   push:
@@ -13,7 +14,7 @@ permissions:
   contents: write
 
 jobs:
-  restore:
+  fix:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,19 +22,38 @@ jobs:
           ref: fix/arrow-macos-proportion
           fetch-depth: 0
 
-      - name: Restore flat cursor copies in package root
+      - name: Patch build_native.py SLOTS (cross-assign the two diagonals)
+        shell: python
+        run: |
+          import pathlib
+          p = pathlib.Path("source/build_native.py")
+          s = p.read_text(encoding="utf-8")
+          old = ('    ("SizeNWSE",    "SizeNWSE.cur",    "cur"),\n'
+                 '    ("SizeNESW",    "SizeNESW.cur",    "cur"),\n')
+          new = ('    # macOS ships these two with the art named for the opposite axis: the\n'
+                 '    # dump\'s SizeNWSE.cur is the "/" (NE-SW) arrow and SizeNESW.cur is\n'
+                 '    # the "\\" (NW-SE) arrow, the reverse of the Windows role names.\n'
+                 '    # Cross-assign so the Windows roles point the right way.\n'
+                 '    ("SizeNWSE",    "SizeNESW.cur",    "cur"),\n'
+                 '    ("SizeNESW",    "SizeNWSE.cur",    "cur"),\n')
+          assert s.count(old) == 1, s.count(old)
+          p.write_bytes(s.replace(old, new).encode("utf-8"))
+          print("patched SLOTS")
+
+      - name: Swap SizeNWSE.cur / SizeNESW.cur in built package
         shell: pwsh
         run: |
           $root = "out_native/MacOS27-Native-Square"
-          Copy-Item "$root/cur/*.cur" $root -Force
-          Copy-Item "$root/ani/*.ani" $root -Force
-          $flat = Get-ChildItem $root -File | Where-Object { $_.Extension -in '.cur', '.ani' }
-          Write-Host "flat cursor files: $($flat.Count)"
-          if ($flat.Count -ne 17) { throw "expected 17 flat cursor files, got $($flat.Count)" }
-          $changes = git status --porcelain -- $root
-          if (-not $changes) { Write-Host "nothing to commit"; exit 0 }
+          foreach ($dir in @("$root/cur", $root)) {
+            $a = Join-Path $dir "SizeNWSE.cur"
+            $b = Join-Path $dir "SizeNESW.cur"
+            $ba = [IO.File]::ReadAllBytes($a)
+            $bb = [IO.File]::ReadAllBytes($b)
+            [IO.File]::WriteAllBytes($a, $bb)
+            [IO.File]::WriteAllBytes($b, $ba)
+          }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add $root
-          git commit -m "恢复包根目录与 install.inf 同级的 17 个平铺光标（install.inf 右键安装需要）"
+          git add source/build_native.py out_native
+          git commit -m "修正斜箭头方向：SizeNWSE / SizeNESW 与 macOS 原图交叉映射" -m "macOS 原图 dump 的 SizeNWSE.cur 画的是 NE-SW（/）方向，SizeNESW.cur 画的是 NW-SE（\\）方向，与 Windows 角色命名相反，直接同名打包导致两个斜箭头方向互换。build_native.py 的 SLOTS 改为交叉引用，并同步互换 out_native 里 cur/ 与根目录平铺的 SizeNWSE.cur、SizeNESW.cur。"
           git push origin HEAD:fix/arrow-macos-proportion
