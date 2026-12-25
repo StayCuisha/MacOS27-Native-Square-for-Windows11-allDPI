@@ -3,7 +3,7 @@ name: fix-install-scripts
 # 临时工作流（只在 fork 的 build-arrow 分支上，不进 PR）：
 # 1) 运行 patch_hkcu.py：改写 build_native.py 的刷新脚本生成（refresh.vbs -> refresh.ps1），
 #    并给 README.md / README.txt 补上斜箭头交叉映射与平铺布局说明
-# 2) 适配 verify_native.py 对 refresh.ps1 的检查
+# 2) 适配 verify_native.py 对 refresh.ps1 的检查，修正 README 里的 refresh.vbs 文案
 # 3) 重新生成 install_hkcu.cmd / refresh.ps1 / restore.cmd / install_hkcu.reg / README.txt
 # 4) 跑 verify 校验后提交回 PR 分支
 
@@ -35,9 +35,12 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/StayCuisha/MacOS27-Native-Square-for-Windows11-allDPI/build-arrow/patch_hkcu.py" -OutFile patch_hkcu.py
+          $p = Get-Content patch_hkcu.py -Raw
+          $p = $p.Replace('pathlib.Path("out_native/MacOS27-Native-Square/README.md")', 'pathlib.Path("README.md")')
+          Set-Content patch_hkcu.py -Value $p -Encoding utf8NoBOM
           python patch_hkcu.py
 
-      - name: Adapt verify_native.py for refresh.ps1
+      - name: Adapt verify_native.py and README for refresh.ps1
         shell: python
         run: |
           import pathlib
@@ -49,7 +52,11 @@ jobs:
           s = s.replace('if re.search(r"SystemParametersInfo\\([^)]*,\\s*0\\)\\s*=\\s*0", vbs):', 'if "0x57, 0, [IntPtr]::Zero, 0" in vbs:')
           assert "[IntPtr]::Zero, 0" in s
           p.write_bytes(s.encode("utf-8"))
-          print("patched verify_native.py")
+          r = pathlib.Path("README.md")
+          t = r.read_text(encoding="utf-8")
+          t = t.replace("refresh.vbs", "refresh.ps1")
+          r.write_bytes(t.encode("utf-8"))
+          print("patched verify_native.py and README.md")
 
       - name: Regenerate installer scripts from patched build_native
         run: python -c "import sys; sys.path.insert(0,'source'); import build_native as B; B.write_hkcu('out_native/MacOS27-Native-Square','Square')"
@@ -62,8 +69,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A source out_native
+          git add -A source out_native README.md
           $changes = git status --porcelain
           if (-not $changes) { Write-Host "nothing to commit"; exit 0 }
-          git commit -m "修正安装脚本：refresh.ps1 替换无法解析的 refresh.vbs，README 补斜箭头映射与平铺布局说明" -m "refresh.vbs 用 VBScript 的 Declare 声明 API，但 VBScript 不支持 Declare，脚本在任何机器上都报语法错误，SPI_SETCURSORS 从未执行，安装后指针不会立即刷新。改为 PowerShell 脚本 refresh.ps1 调用 SystemParametersInfo(0x57)，install_hkcu.cmd / restore.cmd 同步改用它，并修正成功/失败提示。verify_native.py 同步改为检查 refresh.ps1。README 补上 SizeNWSE / SizeNESW 与原图交叉映射及根目录平铺副本说明（中英）。"
+          git commit -m "修正安装脚本：refresh.ps1 替换无法解析的 refresh.vbs，README 补斜箭头映射与平铺布局说明" -m "refresh.vbs 用 VBScript 的 Declare 声明 API，但 VBScript 不支持 Declare，脚本在任何机器上都报语法错误，SPI_SETCURSORS 从未执行，安装后指针不会立即刷新。改为 PowerShell 脚本 refresh.ps1 调用 SystemParametersInfo(0x57)，install_hkcu.cmd / restore.cmd 同步改用它，并修正成功/失败提示。verify_native.py 同步改为检查 refresh.ps1。README 补上 SizeNWSE / SizeNESW 与原图交叉映射及根目录平铺副本说明（中英），并同步脚本名称。"
           git push origin HEAD:fix/arrow-macos-proportion
