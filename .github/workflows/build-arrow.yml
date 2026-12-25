@@ -1,11 +1,8 @@
 name: fix-install-scripts
 
 # 临时工作流（只在 fork 的 build-arrow 分支上，不进 PR）：
-# 1) 运行 patch_hkcu.py：改写 build_native.py 的刷新脚本生成（refresh.vbs -> refresh.ps1），
-#    并给 README.md / README.txt 补上斜箭头交叉映射与平铺布局说明
-# 2) 适配 verify_native.py 对 refresh.ps1 的检查，修正 README 里的 refresh.vbs 文案
-# 3) 重新生成 install_hkcu.cmd / refresh.ps1 / restore.cmd / install_hkcu.reg / README.txt
-# 4) 跑 verify 校验后提交回 PR 分支
+# 恢复原项目布局：仓库只保留 cur/ 和 ani/，根目录平铺文件由 install_hkcu.cmd
+# 运行时复制，不在仓库里提交，也不在 README 中提及。
 
 on:
   push:
@@ -31,32 +28,39 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip pillow
 
-      - name: Apply build_native + README patch
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/StayCuisha/MacOS27-Native-Square-for-Windows11-allDPI/build-arrow/patch_hkcu.py" -OutFile patch_hkcu.py
-          $p = Get-Content patch_hkcu.py -Raw
-          $p = $p.Replace('pathlib.Path("out_native/MacOS27-Native-Square/README.md")', 'pathlib.Path("README.md")')
-          Set-Content patch_hkcu.py -Value $p -Encoding utf8NoBOM
-          python patch_hkcu.py
-
-      - name: Adapt verify_native.py and README for refresh.ps1
+      - name: Restore upstream package layout and docs
         shell: python
         run: |
           import pathlib
-          p = pathlib.Path("source/verify_native.py")
+          p = pathlib.Path("source/build_native.py")
           s = p.read_text(encoding="utf-8")
-          assert '"refresh.vbs"' in s
-          s = s.replace('"refresh.vbs"', '"refresh.ps1"')
-          s = s.replace("&H57", "0x57")
-          s = s.replace('if re.search(r"SystemParametersInfo\\([^)]*,\\s*0\\)\\s*=\\s*0", vbs):', 'if "0x57, 0, [IntPtr]::Zero, 0" in vbs:')
-          assert "[IntPtr]::Zero, 0" in s
+          anchor = 'copy /Y "%~dp0ani\\\\*.ani" "%DEST%" >nul\nif errorlevel 1 goto :copyfail\nreg import "%~dp0install_hkcu.reg"'
+          add = 'copy /Y "%~dp0ani\\\\*.ani" "%DEST%" >nul\nif errorlevel 1 goto :copyfail\nrem install.inf names these by bare name and SetupAPI resolves that relative\nrem to the INF\'s own directory, so keep copies next to it as well.\ncopy /Y "%~dp0cur\\\\*.cur" "%~dp0" >nul\nif errorlevel 1 goto :copyfail\ncopy /Y "%~dp0ani\\\\*.ani" "%~dp0" >nul\nif errorlevel 1 goto :copyfail\nreg import "%~dp0install_hkcu.reg"'
+          assert anchor in s
+          s = s.replace(anchor, add, 1)
           p.write_bytes(s.encode("utf-8"))
+
           r = pathlib.Path("README.md")
           t = r.read_text(encoding="utf-8")
-          t = t.replace("refresh.vbs", "refresh.ps1")
+          cur = "> 包根目录已附带与 `install.inf` 同级的 `.cur` / `.ani` 副本，右键安装即可；请保持解压后的目录结构，不要只移动 `install.inf`。"
+          orig = "> `install.inf` 的 `CopyFiles` 按 INF 自身所在目录解析文件名，所以 `.cur` / `.ani`\n> 必须与 `install.inf` 同级。`install_hkcu.cmd` 会自动把它们挪到位；手工安装的话请先把\n> `cur\\` 和 `ani\\` 里的文件复制到包根目录。"
+          assert cur in t
+          t = t.replace(cur, orig)
           r.write_bytes(t.encode("utf-8"))
-          print("patched verify_native.py and README.md")
+
+          q = pathlib.Path("out_native/MacOS27-Native-Square/README.txt")
+          t = q.read_text(encoding="utf-8")
+          new = "    The package root ships a flat copy of every .cur and .ani next to\n    install.inf, which is what CopyFiles reads; keep the unpacked layout."
+          orig = "    An INF resolves the names in CopyFiles relative to its own folder, so the\n    .cur and .ani files need to sit next to install.inf. install_hkcu.cmd does\n    that automatically; if you install by hand, copy them out of cur\\ and ani\\\n    into the package root first."
+          assert new in t
+          t = t.replace(new, orig)
+          q.write_bytes(t.encode("utf-8"))
+
+          pkg = pathlib.Path("out_native/MacOS27-Native-Square")
+          removed = [x.name for x in pkg.iterdir() if x.suffix.lower() in (".cur", ".ani")]
+          for name in removed:
+              (pkg / name).unlink()
+          print("removed", len(removed), "flat cursor files")
 
       - name: Regenerate installer scripts from patched build_native
         run: python -c "import sys; sys.path.insert(0,'source'); import build_native as B; B.write_hkcu('out_native/MacOS27-Native-Square','Square')"
@@ -64,7 +68,7 @@ jobs:
       - name: Verify rebuilt package (no Apple dump)
         run: python source/verify_native.py
 
-      - name: Commit source + package scripts to PR branch
+      - name: Commit restored layout + installer fix to PR branch
         shell: pwsh
         run: |
           git config user.name "github-actions[bot]"
@@ -72,5 +76,5 @@ jobs:
           git add -A source out_native README.md
           $changes = git status --porcelain
           if (-not $changes) { Write-Host "nothing to commit"; exit 0 }
-          git commit -m "修正安装脚本：refresh.ps1 替换无法解析的 refresh.vbs，README 补斜箭头映射与平铺布局说明" -m "refresh.vbs 用 VBScript 的 Declare 声明 API，但 VBScript 不支持 Declare，脚本在任何机器上都报语法错误，SPI_SETCURSORS 从未执行，安装后指针不会立即刷新。改为 PowerShell 脚本 refresh.ps1 调用 SystemParametersInfo(0x57)，install_hkcu.cmd / restore.cmd 同步改用它，并修正成功/失败提示。verify_native.py 同步改为检查 refresh.ps1。README 补上 SizeNWSE / SizeNESW 与原图交叉映射及根目录平铺副本说明（中英），并同步脚本名称。"
+          git commit -m "恢复原项目布局：不提交根目录平铺光标，安装脚本运行时复制" -m "原仓库只在 cur/ 与 ani/ 下存放光标，install_hkcu.cmd 在安装时把它们复制到包根目录，供 install.inf 的 CopyFiles 解析。移除本分支新增的 17 个根目录平铺副本，恢复 install_hkcu.cmd 的运行时复制步骤，并在 README 中撤销关于包根目录自带副本的说明；保留 refresh.ps1 安装脚本修复与中英文缩放、斜箭头说明。"
           git push origin HEAD:fix/arrow-macos-proportion
