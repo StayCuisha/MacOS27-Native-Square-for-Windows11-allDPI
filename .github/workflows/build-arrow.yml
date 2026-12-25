@@ -1,9 +1,11 @@
-name: fix-diag-cursors
+name: fix-install-scripts
 
 # 临时工作流（只在 fork 的 build-arrow 分支上，不进 PR）：
-# macOS 原图里 SizeNWSE.cur 是 "/" 方向、SizeNESW.cur 是 "\" 方向，与 Windows
-# 角色含义正好相反。这里修正 build_native.py 的 SLOTS 交叉映射，并把 out_native 里
-# cur/ 与根目录平铺的 SizeNWSE.cur / SizeNESW.cur 互换，然后提交回 PR 分支。
+# 1) 运行 patch_hkcu.py：改写 build_native.py 的刷新脚本生成（refresh.vbs -> refresh.ps1），
+#    并给 README.md / README.txt 补上斜箭头交叉映射与平铺布局说明
+# 2) 适配 verify_native.py 对 refresh.ps1 的检查
+# 3) 重新生成 install_hkcu.cmd / refresh.ps1 / restore.cmd / install_hkcu.reg / README.txt
+# 4) 跑 verify 校验后提交回 PR 分支
 
 on:
   push:
@@ -22,38 +24,46 @@ jobs:
           ref: fix/arrow-macos-proportion
           fetch-depth: 0
 
-      - name: Patch build_native.py SLOTS (cross-assign the two diagonals)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pillow
+
+      - name: Apply build_native + README patch
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/StayCuisha/MacOS27-Native-Square-for-Windows11-allDPI/build-arrow/patch_hkcu.py" -OutFile patch_hkcu.py
+          python patch_hkcu.py
+
+      - name: Adapt verify_native.py for refresh.ps1
         shell: python
         run: |
           import pathlib
-          p = pathlib.Path("source/build_native.py")
+          p = pathlib.Path("source/verify_native.py")
           s = p.read_text(encoding="utf-8")
-          old = ('    ("SizeNWSE",    "SizeNWSE.cur",    "cur"),\n'
-                 '    ("SizeNESW",    "SizeNESW.cur",    "cur"),\n')
-          new = ('    # macOS ships these two with the art named for the opposite axis: the\n'
-                 '    # dump\'s SizeNWSE.cur is the "/" (NE-SW) arrow and SizeNESW.cur is\n'
-                 '    # the "\\" (NW-SE) arrow, the reverse of the Windows role names.\n'
-                 '    # Cross-assign so the Windows roles point the right way.\n'
-                 '    ("SizeNWSE",    "SizeNESW.cur",    "cur"),\n'
-                 '    ("SizeNESW",    "SizeNWSE.cur",    "cur"),\n')
-          assert s.count(old) == 1, s.count(old)
-          p.write_bytes(s.replace(old, new).encode("utf-8"))
-          print("patched SLOTS")
+          assert '"refresh.vbs"' in s
+          s = s.replace('"refresh.vbs"', '"refresh.ps1"')
+          s = s.replace("&H57", "0x57")
+          s = s.replace('if re.search(r"SystemParametersInfo\\([^)]*,\\s*0\\)\\s*=\\s*0", vbs):', 'if "0x57, 0, [IntPtr]::Zero, 0" in vbs:')
+          assert "[IntPtr]::Zero, 0" in s
+          p.write_bytes(s.encode("utf-8"))
+          print("patched verify_native.py")
 
-      - name: Swap SizeNWSE.cur / SizeNESW.cur in built package
+      - name: Regenerate installer scripts from patched build_native
+        run: python -c "import sys; sys.path.insert(0,'source'); import build_native as B; B.write_hkcu('out_native/MacOS27-Native-Square','Square')"
+
+      - name: Verify rebuilt package (no Apple dump)
+        run: python source/verify_native.py
+
+      - name: Commit source + package scripts to PR branch
         shell: pwsh
         run: |
-          $root = "out_native/MacOS27-Native-Square"
-          foreach ($dir in @("$root/cur", $root)) {
-            $a = Join-Path $dir "SizeNWSE.cur"
-            $b = Join-Path $dir "SizeNESW.cur"
-            $ba = [IO.File]::ReadAllBytes($a)
-            $bb = [IO.File]::ReadAllBytes($b)
-            [IO.File]::WriteAllBytes($a, $bb)
-            [IO.File]::WriteAllBytes($b, $ba)
-          }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add source/build_native.py out_native
-          git commit -m "修正斜箭头方向：SizeNWSE / SizeNESW 与 macOS 原图交叉映射" -m "macOS 原图 dump 的 SizeNWSE.cur 画的是 NE-SW（/）方向，SizeNESW.cur 画的是 NW-SE（\\）方向，与 Windows 角色命名相反，直接同名打包导致两个斜箭头方向互换。build_native.py 的 SLOTS 改为交叉引用，并同步互换 out_native 里 cur/ 与根目录平铺的 SizeNWSE.cur、SizeNESW.cur。"
+          git add -A source out_native
+          $changes = git status --porcelain
+          if (-not $changes) { Write-Host "nothing to commit"; exit 0 }
+          git commit -m "修正安装脚本：refresh.ps1 替换无法解析的 refresh.vbs，README 补斜箭头映射与平铺布局说明" -m "refresh.vbs 用 VBScript 的 Declare 声明 API，但 VBScript 不支持 Declare，脚本在任何机器上都报语法错误，SPI_SETCURSORS 从未执行，安装后指针不会立即刷新。改为 PowerShell 脚本 refresh.ps1 调用 SystemParametersInfo(0x57)，install_hkcu.cmd / restore.cmd 同步改用它，并修正成功/失败提示。verify_native.py 同步改为检查 refresh.ps1。README 补上 SizeNWSE / SizeNESW 与原图交叉映射及根目录平铺副本说明（中英）。"
           git push origin HEAD:fix/arrow-macos-proportion
