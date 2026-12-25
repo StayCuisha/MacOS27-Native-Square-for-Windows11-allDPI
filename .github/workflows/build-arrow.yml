@@ -1,10 +1,8 @@
-name: build-wait
+name: restore-root-cursors
 
 # 临时工作流（只在 fork 的 build-arrow 分支上，不进 PR）：
-# 1) 给 source/build_native.py 打上 Wait 的 0.75x zoom 补丁
-# 2) 用 PR 分支里已有的 Wait.ani（48 px 原生帧）按新参数重建沙滩球
-# 3) verify_native.py 无 dump 校验通过后，把源码 + 产物一起提交回
-#    PR 分支 fix/arrow-macos-proportion
+# 把 cur/ 与 ani/ 里的 17 个光标平铺复制回 out_native/MacOS27-Native-Square/ 根目录，
+# 即与 install.inf 同级，右键 install.inf 安装需要这些文件，然后提交回 PR 分支。
 
 on:
   push:
@@ -15,7 +13,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  restore:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,82 +21,19 @@ jobs:
           ref: fix/arrow-macos-proportion
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: python -m pip install --upgrade pip pillow
-
-      - name: Patch source/build_native.py with the Wait 0.75x zoom
-        shell: python
-        run: |
-          import pathlib
-          p = pathlib.Path("source/build_native.py")
-          s = p.read_text(encoding="utf-8")
-
-          def sub(old, new):
-              global s
-              assert s.count(old) == 1, (s.count(old), old[:70])
-              s = s.replace(old, new)
-
-          sub('ZOOM = {"Arrow.cur": 40 / 32}\n',
-              'ZOOM = {"Arrow.cur": 40 / 32,\n'
-              '        # Wait (rainbow beachball) is the opposite case: its Apple art is a\n'
-              '        # square 48x48 canvas, so fitting it to the page made the solid disc\n'
-              '        # fill the whole page (64x64 at a 64 px page, against 48 px visible\n'
-              '        # height for Arrow / Hand and 61 px for AppStarting) -- it read as\n'
-              '        # roughly 1.5x every other cursor. 0.75 draws it at 48 of 64 px\n'
-              '        # (24 of 32, 36 of 48), the same visible height as the arrow and the\n'
-              '        # hand, still centred and with the hotspot scaled to match.\n'
-              '        "Wait.ani": 0.75}\n')
-          sub('def build_ani(src, dst):\n', 'def build_ani(src, dst, zoom=1.0):\n')
-          sub('    size so the header does not contradict the pages it describes.\n    """\n',
-              '    size so the header does not contradict the pages it describes.\n\n'
-              "    zoom is the frame counterpart of ladder()'s zoom, read from the same ZOOM\n"
-              '    table: Wait.ani shrinks its art box to 0.75 of the page.\n    """\n')
-          sub('        out.append([square_page(big, s) for s in ANI_SIZES])\n',
-              '        out.append([square_page(big, s, zoom) for s in ANI_SIZES])\n')
-          sub('            r = build_ani(src_path(SRC_2X, fname),\n'
-              '                          os.path.join(ani_dir, fname))\n',
-              '            r = build_ani(src_path(SRC_2X, fname),\n'
-              '                          os.path.join(ani_dir, fname),\n'
-              '                          ZOOM.get(fname, 1.0))\n')
-          p.write_bytes(s.encode("utf-8"))
-          print("patched build_native.py", len(s))
-
-      - name: Rebuild Wait.ani 0.75x from its native 48px frames
-        shell: python
-        run: |
-          import pathlib, sys
-          sys.path.insert(0, "source")
-          import build_native as B
-
-          root = pathlib.Path("out_native/MacOS27-Native-Square")
-          ani = root / "ani" / "Wait.ani"
-          anih, rate, frames = B.read_ani(str(ani))
-          # Apple dump ships one 48 px native page per frame; the PR copy wraps
-          # it in a 32/48/64 ladder, so rebuild from the un-resampled 48 page.
-          native = [[next(p for p in pages if p[0] == 48)] for pages in frames]
-          src = pathlib.Path("Wait.native.ani")
-          B.write_ani(anih, rate, native, str(src))
-          tmp = pathlib.Path("Wait.rebuilt.ani")
-          B.build_ani(str(src), str(tmp), B.ZOOM["Wait.ani"])
-          data = tmp.read_bytes()
-          src.unlink(); tmp.unlink()
-          ani.write_bytes(data)
-          print("rebuilt Wait.ani", len(data))
-
-      - name: Verify rebuilt package (no Apple dump)
-        run: python source/verify_native.py
-
-      - name: Commit source + rebuilt Wait.ani to PR branch
+      - name: Restore flat cursor copies in package root
         shell: pwsh
         run: |
+          $root = "out_native/MacOS27-Native-Square"
+          Copy-Item "$root/cur/*.cur" $root -Force
+          Copy-Item "$root/ani/*.ani" $root -Force
+          $flat = Get-ChildItem $root -File | Where-Object { $_.Extension -in '.cur', '.ani' }
+          Write-Host "flat cursor files: $($flat.Count)"
+          if ($flat.Count -ne 17) { throw "expected 17 flat cursor files, got $($flat.Count)" }
+          $changes = git status --porcelain -- $root
+          if (-not $changes) { Write-Host "nothing to commit"; exit 0 }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          $changes = git status --porcelain -- source out_native
-          if (-not $changes) { Write-Host "nothing to commit"; exit 0 }
-          git add source out_native
-          git commit -m "忙(等待) 沙滩球缩到页高 75%，不再比同套光标大一圈" -m "Wait 的 Apple 原图是 48x48 正方形画布，铺满方形页后在 64 px 页上占满 64x64（箭头/手型可见高度 48、AppStarting 61），视觉体量约 1.5 倍于同套其他光标。ZOOM 增加 Wait.ani: 0.75，build_ani 增加 zoom 参数；48x48 原生帧按 0.75 缩放居中后，64/48/32 px 页上可见 48x48 / 36x36 / 24x24，热点随画面缩放（32px (16,15)、48px (24,22)、64px (32,30)），24 帧、节奏与 anih 不变。产物 out_native/.../ani/Wait.ani 同步重建。"
+          git add $root
+          git commit -m "恢复包根目录与 install.inf 同级的 17 个平铺光标（install.inf 右键安装需要）"
           git push origin HEAD:fix/arrow-macos-proportion
