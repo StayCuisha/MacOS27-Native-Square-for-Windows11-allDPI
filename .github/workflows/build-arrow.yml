@@ -27,18 +27,22 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip pillow
 
-      - name: Update README install order
-        shell: python
+      - name: Apply README install order patch
+        shell: pwsh
         run: |
-          import pathlib
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/StayCuisha/MacOS27-Native-Square-for-Windows11-allDPI/build-arrow/patch_readme_steps.py" -OutFile patch_readme_steps.py
+          python patch_readme_steps.py .
 
-          r = pathlib.Path("README.md")
-          t = r.read_text(encoding="utf-8")
-          old_zh = """### 全系统安装
+      - name: Verify package (no Apple dump)
+        run: python source/verify_native.py
 
-          ！右键 `install.inf` → 安装。需要管理员权限，文件落到 `%SystemRoot%\\Cursors\\MacOS27-Native-Square`。
-
-          > `install.inf` 的 `CopyFiles` 按 INF 自身所在目录解析文件名，所以 `.cur` / `.ani`
-          > 必须与 `install.inf` 同级。`install_hkcu.cmd` 会自动把它们挪到位；手工安装的话请先把
-          > `cur\\` 和 `ani\\` 里的文件复制到包根目录。"""
-          print(old_zh in t)
+      - name: Commit README update to PR branch
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A README.md source out_native
+          $changes = git status --porcelain
+          if (-not $changes) { Write-Host "nothing to commit"; exit 0 }
+          git commit -m "README: 明确先用非管理员方式安装，再用管理员方式全系统安装" -m "说明应先运行 install_hkcu.cmd 完成免管理员安装并让光标复制到包根目录，再右键 install.inf 执行全系统安装；中英文 README 与包内 README.txt 模板同步更新。"
+          git push origin HEAD:fix/arrow-macos-proportion
